@@ -1,0 +1,828 @@
+{
+  "name": "LINE AI 退貨客服工作流",
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "line-return",
+        "options": {}
+      },
+      "id": "webhook-node",
+      "name": "LINE Webhook",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [
+        -1000,
+        240
+      ],
+      "webhookId": "line-return-webhook"
+    },
+    {
+      "parameters": {
+        "jsCode": "const body = $input.first().json.body || {};\nconst event = body.events && body.events[0];\n\nif (!event || event.type !== 'message') {\n  return [{ json: { skip: true } }];\n}\n\nreturn [{\n  json: {\n    skip: false,\n    userId: event.source?.userId || '',\n    replyToken: event.replyToken || '',\n    messageType: event.message?.type || '',\n    text: (event.message?.text || '').trim(),\n    messageId: event.message?.id || ''\n  }\n}];"
+      },
+      "id": "parse-event-node",
+      "name": "Parse LINE Event",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -780,
+        240
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "cond-not-skip",
+              "leftValue": "={{ $json.skip }}",
+              "rightValue": false,
+              "operator": {
+                "type": "boolean",
+                "operation": "false",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "if-message-node",
+      "name": "Is Message Event?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        -560,
+        240
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// 請將下面兩行引號內的文字替換成你自己的真實金鑰\nconst LINE_CHANNEL_ACCESS_TOKEN = \"請貼上你的_LINE_CHANNEL_ACCESS_TOKEN\";\nconst GEMINI_API_KEY = \"請貼上你的_GEMINI_API_KEY\";\n\nreturn [{\n  json: {\n    ...$input.first().json,\n    LINE_CHANNEL_ACCESS_TOKEN,\n    GEMINI_API_KEY\n  }\n}];"
+      },
+      "id": "config-node",
+      "name": "Config",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -340,
+        220
+      ]
+    },
+    {
+      "parameters": {
+        "documentId": {
+          "__rl": true,
+          "mode": "list",
+          "value": ""
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "name",
+          "value": "Sessions"
+        },
+        "filtersUI": {
+          "values": [
+            {
+              "lookupColumn": "line_user_id",
+              "lookupValue": "={{ $json.userId }}"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "get-session-node",
+      "name": "Get User Session",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [
+        -120,
+        220
+      ],
+      "alwaysOutputData": true
+    },
+    {
+      "parameters": {
+        "jsCode": "const evt = $('Parse LINE Event').first().json;\nconst session = $input.first().json || {};\nconst hasSession = Boolean(session.line_user_id);\n\nlet action = 'REPLY_ONLY';\nlet replyText = '';\nlet needUpsertSession = false;\nlet nextStep = session.step || 'IDLE';\nlet orderId = session.order_id || '';\nlet defectDesc = session.defect_description || '';\n\nif (evt.messageType === 'text' && /^(取消|重新開始|reset)$/i.test(evt.text)) {\n  action = 'REPLY_ONLY';\n  needUpsertSession = hasSession;\n  nextStep = 'IDLE';\n  orderId = '';\n  defectDesc = '';\n  replyText = '已為您取消本次退貨流程。\\n若要重新申請，請輸入「訂單編號」與「瑕疵原因」（例如：ORD-001 杯蓋漏水）';\n} else if (hasSession && session.step === 'WAIT_PHOTO') {\n  if (evt.messageType === 'image') {\n    action = 'PROCESS_RETURN';\n  } else {\n    action = 'REPLY_ONLY';\n    replyText = `我們已經記下您的訂單（${orderId}），請直接「拍照或上傳一張瑕疵照片」給我進行審核 📸\\n（若要重新輸入請打「取消」）`;\n  }\n} else {\n  if (evt.messageType === 'text') {\n    const match = evt.text.match(/ORD-\\d+/i);\n    if (match) {\n      orderId = match[0].toUpperCase();\n      defectDesc = evt.text.replace(/ORD-\\d+/i, '').trim() || '買家未填寫詳細描述';\n      action = 'REPLY_ONLY';\n      needUpsertSession = true;\n      nextStep = 'WAIT_PHOTO';\n      replyText = `收到！\\n📦 訂單編號：${orderId}\\n📝 瑕疵說明：${defectDesc}\\n\\n請接著上傳一張「商品瑕疵照片」📸`;\n    } else {\n      action = 'REPLY_ONLY';\n      needUpsertSession = true;\n      nextStep = 'WAIT_INFO';\n      orderId = '';\n      defectDesc = '';\n      replyText = '您好！歡迎使用 AI 退貨客服 🤖\\n請輸入您的「訂單編號」與「瑕疵原因」（例如：ORD-001 杯蓋漏水）';\n    }\n  } else {\n    action = 'REPLY_ONLY';\n    replyText = '請先輸入您的「訂單編號」與「瑕疵原因」（例如：ORD-001 杯蓋漏水），再上傳照片喔！';\n  }\n}\n\nreturn [{\n  json: {\n    ...evt,\n    action,\n    replyText,\n    needUpsertSession,\n    nextStep,\n    orderId,\n    defectDesc,\n    updatedAt: new Date().toISOString()\n  }\n}];"
+      },
+      "id": "decide-state-node",
+      "name": "Decide Conversation State",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        100,
+        220
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "cond-save-session",
+              "leftValue": "={{ $json.needUpsertSession }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "if-save-session-node",
+      "name": "Need Save Session?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        340,
+        40
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "appendOrUpdate",
+        "documentId": {
+          "__rl": true,
+          "mode": "list",
+          "value": ""
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "name",
+          "value": "Sessions"
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "line_user_id": "={{ $json.userId }}",
+            "step": "={{ $json.nextStep }}",
+            "order_id": "={{ $json.orderId }}",
+            "defect_description": "={{ $json.defectDesc }}",
+            "updated_at": "={{ $json.updatedAt }}"
+          },
+          "matchingColumns": [
+            "line_user_id"
+          ],
+          "schema": [
+            { "id": "line_user_id", "displayName": "line_user_id", "required": false, "defaultMatch": false, "display": true, "type": "string", "canBeUsedToMatch": true },
+            { "id": "step", "displayName": "step", "required": false, "defaultMatch": false, "display": true, "type": "string", "canBeUsedToMatch": true },
+            { "id": "order_id", "displayName": "order_id", "required": false, "defaultMatch": false, "display": true, "type": "string", "canBeUsedToMatch": true },
+            { "id": "defect_description", "displayName": "defect_description", "required": false, "defaultMatch": false, "display": true, "type": "string", "canBeUsedToMatch": true },
+            { "id": "updated_at", "displayName": "updated_at", "required": false, "defaultMatch": false, "display": true, "type": "string", "canBeUsedToMatch": true }
+          ]
+        },
+        "options": {}
+      },
+      "id": "save-session-node",
+      "name": "Save Session",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [
+        580,
+        40
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "cond-process-return",
+              "leftValue": "={{ $json.action }}",
+              "rightValue": "PROCESS_RETURN",
+              "operator": {
+                "type": "string",
+                "operation": "equals"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "if-process-return-node",
+      "name": "Is Process Return?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        340,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.line.me/v2/bot/message/reply",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "=Bearer {{ $('Config').first().json.LINE_CHANNEL_ACCESS_TOKEN }}"
+            },
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ replyToken: $('Decide Conversation State').first().json.replyToken, messages: [{ type: 'text', text: $('Decide Conversation State').first().json.replyText }] }) }}",
+        "options": {}
+      },
+      "id": "reply-guide-node",
+      "name": "Reply Guide to LINE",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        580,
+        440
+      ]
+    },
+    {
+      "parameters": {
+        "documentId": {
+          "__rl": true,
+          "mode": "list",
+          "value": ""
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "name",
+          "value": "Orders"
+        },
+        "filtersUI": {
+          "values": [
+            {
+              "lookupColumn": "order_id",
+              "lookupValue": "={{ $json.orderId }}"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "lookup-order-node",
+      "name": "Lookup Order",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [
+        580,
+        220
+      ],
+      "alwaysOutputData": true
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "cond-order-exists",
+              "leftValue": "={{ $json.order_id }}",
+              "rightValue": "",
+              "operator": {
+                "type": "string",
+                "operation": "notEmpty",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "if-order-exists-node",
+      "name": "Order Exists?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        800,
+        220
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.line.me/v2/bot/message/reply",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "=Bearer {{ $('Config').first().json.LINE_CHANNEL_ACCESS_TOKEN }}"
+            },
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ replyToken: $('Decide Conversation State').first().json.replyToken, messages: [{ type: 'text', text: '❌ 查無訂單編號「' + $('Decide Conversation State').first().json.orderId + '」，請確認後重新輸入「訂單編號」與「瑕疵原因」。' }] }) }}",
+        "options": {}
+      },
+      "id": "reply-not-found-node",
+      "name": "Reply Order Not Found",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1040,
+        380
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "appendOrUpdate",
+        "documentId": {
+          "__rl": true,
+          "mode": "list",
+          "value": ""
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "name",
+          "value": "Sessions"
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "line_user_id": "={{ $('Decide Conversation State').first().json.userId }}",
+            "step": "IDLE",
+            "order_id": "",
+            "defect_description": "",
+            "updated_at": "={{ new Date().toISOString() }}"
+          },
+          "matchingColumns": [
+            "line_user_id"
+          ],
+          "schema": [
+            { "id": "line_user_id", "displayName": "line_user_id", "required": false, "defaultMatch": false, "display": true, "type": "string", "canBeUsedToMatch": true },
+            { "id": "step", "displayName": "step", "required": false, "defaultMatch": false, "display": true, "type": "string", "canBeUsedToMatch": true },
+            { "id": "order_id", "displayName": "order_id", "required": false, "defaultMatch": false, "display": true, "type": "string", "canBeUsedToMatch": true },
+            { "id": "defect_description", "displayName": "defect_description", "required": false, "defaultMatch": false, "display": true, "type": "string", "canBeUsedToMatch": true },
+            { "id": "updated_at", "displayName": "updated_at", "required": false, "defaultMatch": false, "display": true, "type": "string", "canBeUsedToMatch": true }
+          ]
+        },
+        "options": {}
+      },
+      "id": "clear-session-not-found-node",
+      "name": "Clear Session (Not Found)",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [
+        1260,
+        380
+      ]
+    },
+    {
+      "parameters": {
+        "url": "=https://api-data.line.me/v2/bot/message/{{ $('Decide Conversation State').first().json.messageId }}/content",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "=Bearer {{ $('Config').first().json.LINE_CHANNEL_ACCESS_TOKEN }}"
+            }
+          ]
+        },
+        "options": {
+          "response": {
+            "response": {
+              "responseFormat": "file"
+            }
+          }
+        }
+      },
+      "id": "download-image-node",
+      "name": "Download LINE Image",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1040,
+        140
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const buffer = await this.helpers.getBinaryDataBuffer(0, 'data');\nconst base64 = buffer.toString('base64');\nconst mimeType = $input.first().binary?.data?.mimeType || 'image/jpeg';\n\nconst order = $('Lookup Order').first().json;\nconst state = $('Decide Conversation State').first().json;\nconst today = new Date().toISOString().slice(0, 10);\n\nconst prompt = `你是一位電商賣場的「AI 退貨審核員」，採用參考美式量販店的寬鬆退貨條款進行審核。\n\n【今日日期】：${today}\n【訂單資料】：\n- 訂單編號：${order.order_id}\n- 商品名稱：${order.product_name}\n- 商品類別：${order.category}\n- 購買日期：${order.purchase_date}\n- 金額：${order.price}\n- 目前狀態：${order.status}\n\n【買家申請】：\n- 瑕疵描述：${state.defectDesc}\n- 隨附照片：請見附圖\n\n【審核條款（請嚴格遵守）】：\n1. 若訂單狀態已是「已退貨」，不可重複退貨 → 判為「拒絕」。\n2. 若商品類別為「客製化商品」或「生鮮食品（無明顯腐敗證據）」，不可退貨 → 判為「拒絕」。\n3. 若商品類別為「3C電子」，購買日期距離今日超過 90 天，不可退貨 → 判為「拒絕」。\n4. 若商品類別為「一般商品」，適用寬鬆退貨條款（不限 7 天鑑賞期，只要非惡意破壞皆可退）。\n5. 【照片防呆檢查】：請務必檢查買家傳的照片是否真的是「該商品」且看得出「合理狀況/瑕疵」。如果照片明顯是風景照、自拍、全黑圖、文字截圖或與商品完全無關 → 判為「拒絕」並說明照片不符。\n6. 若狀況模糊無法確定 → 判為「轉人工」。\n\n請只回傳純 JSON，格式如下（不要加 Markdown 標記）：\n{\n  \"decision\": \"核准\" | \"拒絕\" | \"轉人工\",\n  \"reason\": \"請用繁體中文簡短說明判定理由（40字以內）\"\n}`;\n\nconst geminiBody = {\n  contents: [\n    {\n      role: \"user\",\n      parts: [\n        { text: prompt },\n        {\n          inlineData: {\n            mimeType,\n            data: base64\n          }\n        }\n      ]\n    }\n  ],\n  generationConfig: {\n    responseMimeType: \"application/json\"\n  }\n};\n\nreturn [{ json: { geminiBody } }];"
+      },
+      "id": "prepare-gemini-node",
+      "name": "Prepare Gemini Payload",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1260,
+        140
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite:generateContent",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "x-goog-api-key",
+              "value": "={{ $('Config').first().json.GEMINI_API_KEY }}"
+            },
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify($json.geminiBody) }}",
+        "options": {}
+      },
+      "id": "call-gemini-node",
+      "name": "Call Gemini AI",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1480,
+        140
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const rawText = $input.first().json.candidates?.[0]?.content?.parts?.[0]?.text || '{}';\nlet parsed;\ntry {\n  parsed = JSON.parse(rawText);\n} catch (e) {\n  parsed = { decision: '轉人工', reason: 'AI 回傳格式異常，已轉交人工客服處理。' };\n}\n\nconst decision = ['核准', '拒絕', '轉人工'].includes(parsed.decision) ? parsed.decision : '轉人工';\nconst reason = parsed.reason || '依退貨條款進行判定';\n\nconst order = $('Lookup Order').first().json;\nconst state = $('Decide Conversation State').first().json;\nconst now = new Date();\nconst dateStr = now.toISOString().slice(0, 10).replace(/-/g, '');\nconst rand = Math.floor(1000 + Math.random() * 9000);\nconst returnId = decision === '核准' ? `RET-${dateStr}-${rand}` : 'N/A';\n\nlet lineMessages = [];\nif (decision === '核准') {\n  const qrUrl = `https://api.qrserver.com/v1/create-qr-code/?size=300x300&data=${encodeURIComponent(returnId)}`;\n  lineMessages = [\n    {\n      type: 'text',\n      text: `✅ 退貨申請已核准！\\n\\n📦 訂單編號：${order.order_id}（${order.product_name}）\\n🎫 逆向物流碼：${returnId}\\n💡 審核說明：${reason}\\n\\n請持下方 QR Code 至超商機台列印寄件單寄回即可。`\n    },\n    {\n      type: 'image',\n      originalContentUrl: qrUrl,\n      previewImageUrl: qrUrl\n    }\n  ];\n} else if (decision === '轉人工') {\n  lineMessages = [\n    {\n      type: 'text',\n      text: `⚠️ 您的退貨申請已轉交人工客服覆核\\n\\n📦 訂單編號：${order.order_id}\\n💡 說明：${reason}\\n\\n客服人員確認後將盡快與您聯繫！`\n    }\n  ];\n} else {\n  lineMessages = [\n    {\n      type: 'text',\n      text: `❌ 抱歉，您的退貨申請未通過\\n\\n📦 訂單編號：${order.order_id}（${order.product_name}）\\n💡 原因：${reason}\\n\\n如有疑問可輸入「取消」重新申請或聯繫人工客服。`\n    }\n  ];\n}\n\nreturn [{\n  json: {\n    returnId,\n    orderId: order.order_id,\n    userId: state.userId,\n    defectDesc: state.defectDesc,\n    decision,\n    reason,\n    createdAt: now.toISOString(),\n    replyToken: state.replyToken,\n    lineMessages\n  }\n}];"
+      },
+      "id": "build-result-node",
+      "name": "Build Return Result",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1700,
+        140
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "append",
+        "documentId": {
+          "__rl": true,
+          "mode": "list",
+          "value": ""
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "name",
+          "value": "Returns"
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "return_id": "={{ $json.returnId }}",
+            "order_id": "={{ $json.orderId }}",
+            "line_user_id": "={{ $json.userId }}",
+            "defect_description": "={{ $json.defectDesc }}",
+            "ai_decision": "={{ $json.decision }}",
+            "ai_reason": "={{ $json.reason }}",
+            "created_at": "={{ $json.createdAt }}"
+          },
+          "matchingColumns": [],
+          "schema": [
+            { "id": "return_id", "displayName": "return_id", "required": false, "defaultMatch": false, "display": true, "type": "string", "canBeUsedToMatch": true },
+            { "id": "order_id", "displayName": "order_id", "required": false, "defaultMatch": false, "display": true, "type": "string", "canBeUsedToMatch": true },
+            { "id": "line_user_id", "displayName": "line_user_id", "required": false, "defaultMatch": false, "display": true, "type": "string", "canBeUsedToMatch": true },
+            { "id": "defect_description", "displayName": "defect_description", "required": false, "defaultMatch": false, "display": true, "type": "string", "canBeUsedToMatch": true },
+            { "id": "ai_decision", "displayName": "ai_decision", "required": false, "defaultMatch": false, "display": true, "type": "string", "canBeUsedToMatch": true },
+            { "id": "ai_reason", "displayName": "ai_reason", "required": false, "defaultMatch": false, "display": true, "type": "string", "canBeUsedToMatch": true },
+            { "id": "created_at", "displayName": "created_at", "required": false, "defaultMatch": false, "display": true, "type": "string", "canBeUsedToMatch": true }
+          ]
+        },
+        "options": {}
+      },
+      "id": "log-returns-node",
+      "name": "Log to Returns Sheet",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [
+        1920,
+        140
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "appendOrUpdate",
+        "documentId": {
+          "__rl": true,
+          "mode": "list",
+          "value": ""
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "name",
+          "value": "Sessions"
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "line_user_id": "={{ $('Build Return Result').first().json.userId }}",
+            "step": "IDLE",
+            "order_id": "",
+            "defect_description": "",
+            "updated_at": "={{ new Date().toISOString() }}"
+          },
+          "matchingColumns": [
+            "line_user_id"
+          ],
+          "schema": [
+            { "id": "line_user_id", "displayName": "line_user_id", "required": false, "defaultMatch": false, "display": true, "type": "string", "canBeUsedToMatch": true },
+            { "id": "step", "displayName": "step", "required": false, "defaultMatch": false, "display": true, "type": "string", "canBeUsedToMatch": true },
+            { "id": "order_id", "displayName": "order_id", "required": false, "defaultMatch": false, "display": true, "type": "string", "canBeUsedToMatch": true },
+            { "id": "defect_description", "displayName": "defect_description", "required": false, "defaultMatch": false, "display": true, "type": "string", "canBeUsedToMatch": true },
+            { "id": "updated_at", "displayName": "updated_at", "required": false, "defaultMatch": false, "display": true, "type": "string", "canBeUsedToMatch": true }
+          ]
+        },
+        "options": {}
+      },
+      "id": "reset-session-node",
+      "name": "Reset User Session",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [
+        2140,
+        140
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.line.me/v2/bot/message/reply",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "=Bearer {{ $('Config').first().json.LINE_CHANNEL_ACCESS_TOKEN }}"
+            },
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ replyToken: $('Build Return Result').first().json.replyToken, messages: $('Build Return Result').first().json.lineMessages }) }}",
+        "options": {}
+      },
+      "id": "reply-final-node",
+      "name": "Reply Final Result to LINE",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        2360,
+        140
+      ]
+    }
+  ],
+  "connections": {
+    "LINE Webhook": {
+      "main": [
+        [
+          {
+            "node": "Parse LINE Event",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Parse LINE Event": {
+      "main": [
+        [
+          {
+            "node": "Is Message Event?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Is Message Event?": {
+      "main": [
+        [
+          {
+            "node": "Config",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Config": {
+      "main": [
+        [
+          {
+            "node": "Get User Session",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Get User Session": {
+      "main": [
+        [
+          {
+            "node": "Decide Conversation State",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Decide Conversation State": {
+      "main": [
+        [
+          {
+            "node": "Need Save Session?",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Is Process Return?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Need Save Session?": {
+      "main": [
+        [
+          {
+            "node": "Save Session",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Is Process Return?": {
+      "main": [
+        [
+          {
+            "node": "Lookup Order",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Reply Guide to LINE",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Lookup Order": {
+      "main": [
+        [
+          {
+            "node": "Order Exists?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Order Exists?": {
+      "main": [
+        [
+          {
+            "node": "Download LINE Image",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Reply Order Not Found",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Reply Order Not Found": {
+      "main": [
+        [
+          {
+            "node": "Clear Session (Not Found)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Download LINE Image": {
+      "main": [
+        [
+          {
+            "node": "Prepare Gemini Payload",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Prepare Gemini Payload": {
+      "main": [
+        [
+          {
+            "node": "Call Gemini AI",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Call Gemini AI": {
+      "main": [
+        [
+          {
+            "node": "Build Return Result",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build Return Result": {
+      "main": [
+        [
+          {
+            "node": "Log to Returns Sheet",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Log to Returns Sheet": {
+      "main": [
+        [
+          {
+            "node": "Reset User Session",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Reset User Session": {
+      "main": [
+        [
+          {
+            "node": "Reply Final Result to LINE",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1"
+  }
+}
