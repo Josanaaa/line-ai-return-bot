@@ -4,14 +4,14 @@
 
 ---
 
-## 🏆 獲獎紀錄
+##  獲獎紀錄
 
 <!-- 請將獎狀圖片放入 assets/certificate.png（若檔名不同，請同步修改下方 src 路徑） -->
 <img src="assets/certificate.png" width="600" alt="比賽獎狀" />
 
 ---
 
-## ⚙️ 系統運作流程
+##  系統運作流程
 
 ```mermaid
 flowchart LR
@@ -29,7 +29,7 @@ flowchart LR
 
 ---
 
-## 📖 安裝與使用教學
+##  安裝與使用教學
 
 若要自行架設或重現本系統，請參考完整步驟教學：
-👉 **[詳細安裝與操作教學（docs/SETUP.md）](docs/SETUP.md)**
+ **[詳細安裝與操作教學（docs/SETUP.md）](docs/SETUP.md)**
